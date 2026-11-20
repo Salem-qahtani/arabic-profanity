@@ -66,7 +66,15 @@ export function segmentBounds(input: string): Array<[number, number]> {
   const out: Array<[number, number]> = [];
   const seg = getSegmenter();
   if (seg) {
-    for (const { index, segment } of seg.segment(input)) out.push([index, index + segment.length]);
+    // Segment in chunks: some engines' grapheme segmenter is QUADRATIC in the length of
+    // the string it is given (Node 20 measured at 17s for 200k characters, against 50ms
+    // on Node 22), which would make one long input with a single match a CPU denial of
+    // service. Chunks keep every call short, so the total is linear everywhere.
+    for (const [start, end] of chunks(input)) {
+      for (const { index, segment } of seg.segment(input.slice(start, end))) {
+        out.push([start + index, start + index + segment.length]);
+      }
+    }
     return out;
   }
   let i = 0;
@@ -83,6 +91,50 @@ export function segmentBounds(input: string): Array<[number, number]> {
 }
 
 const ATTACHES = /^[\p{M}\u200D\u{1F3FB}-\u{1F3FF}]$/u;
+
+const CHUNK = 1024;
+const MAX_SCAN = 4096;
+
+/**
+ * Characters that are always a grapheme cluster on their own and never join a neighbour:
+ * printable ASCII, Arabic base letters (excluding tatweel) and CJK ideographs. Between two
+ * of them there is ALWAYS a cluster boundary (no Prepend, Extend, SpacingMark, ZWJ,
+ * Regional Indicator, Hangul or Indic-conjunct rule can apply), so splitting there gives
+ * exactly the clusters an unsplit segmentation would.
+ */
+function plain(c: number): boolean {
+  return (c >= 0x20 && c <= 0x7e) || (c >= 0x0621 && c <= 0x063a) || (c >= 0x0641 && c <= 0x064a) || (c >= 0x4e00 && c <= 0x9fff);
+}
+
+/**
+ * Cut `input` into ranges of roughly CHUNK code units, each ending between two plain
+ * characters. Input with no such pair within MAX_SCAN units of the target (crafted to
+ * avoid one) is cut at a code-point boundary instead: never inside a surrogate pair, at
+ * worst separating a cluster, which only makes the mask cosmetically wider or coarse.
+ */
+function chunks(input: string): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  let start = 0;
+  while (start < input.length) {
+    let end = start + CHUNK;
+    if (end >= input.length) {
+      end = input.length;
+    } else {
+      const limit = Math.min(input.length, end + MAX_SCAN);
+      while (end < limit && !(plain(input.charCodeAt(end - 1)) && plain(input.charCodeAt(end)))) end++;
+      if (end >= limit && limit < input.length) {
+        end = start + CHUNK;
+        const hi = input.charCodeAt(end - 1);
+        if (hi >= 0xd800 && hi <= 0xdbff) end++; // don't cut a surrogate pair
+      } else if (end >= limit) {
+        end = input.length;
+      }
+    }
+    out.push([start, end]);
+    start = end;
+  }
+  return out;
+}
 
 /**
  * Whether per-segment pieces can index `whole`. Exactly equal is the normal case. The one
