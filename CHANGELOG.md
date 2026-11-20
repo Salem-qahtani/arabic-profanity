@@ -15,6 +15,9 @@
 - List entries are normalized exactly like input text, and an entry that could never match
   (a phrase, a symbol, the wrong script) throws at construction instead of silently doing
   nothing.
+- Every Unicode default-ignorable code point (bidi controls, the Arabic Letter Mark, soft
+  hyphen, word joiner, variation selectors, tag characters...) is stripped along with tatweel,
+  so none of them can split a word to evade a list.
 - Masking fails safe: an English hit whose location is unknown or invalid masks the whole
   input instead of leaving the match visible.
 - A golden-verdict test (30,600 seeded inputs) pins current behaviour so later changes to

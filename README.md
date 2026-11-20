@@ -87,7 +87,7 @@ If you target one of these, load an `Intl.Segmenter` polyfill such as [`@formatj
 Before matching, the text goes through these steps:
 
 1. **NFKC.** Folds compatibility characters: fullwidth `ｆｕｃｋ` becomes `fuck`, the ligature `ﬁ` becomes `fi`, and Arabic presentation forms become ordinary letters.
-2. **Invisible characters are removed** wherever they appear: zero-width space, non-joiner and joiner, the left-to-right and right-to-left marks, the BOM, and the Arabic tatweel (`ـ`).
+2. **Invisible characters are removed** wherever they appear. That means every Unicode *default-ignorable* code point: zero-width spaces and joiners, directional marks and controls (including the Arabic Letter Mark), the soft hyphen, the word joiner, variation selectors and tag characters. The Arabic tatweel (`ـ`) is removed too. None of these change how a word looks, so a word is matched as the reader sees it. The flip side: an invisible character placed *between* two words no longer separates them.
 3. **Arabic folding.** Diacritics (harakat) are removed. `أ إ آ ٱ` become `ا`, `ة` becomes `ه`, and `ى` becomes `ي`.
 4. **Latin lowercasing.** Digits are kept, because Arabizi uses them for letters: `7` for ح, `3` for ع, `5` for خ.
 
@@ -122,7 +122,7 @@ These are planned for later releases:
 
 - Latin letters with accents split a word into separate tokens: `fück` is seen as `f` + `ck`. English hits may still be caught by the obscenity tier.
 - Persian and Urdu letter variants that look like Arabic letters (`ک` for `ك`, `ی` for `ي`) are not yet folded. The same goes for Arabic-Indic digits in Arabizi.
-- Not every invisible formatting character is stripped yet.
+- Text is matched in the order it is stored, not the order it is displayed. Bidirectional override controls are stripped, but a word written backwards and displayed forwards by such a control is still seen backwards.
 - Partially spaced words (`fu ck`), and spaced runs shorter than `spacedMinRun`, are not joined.
 - A neighbouring one-letter word joins a spaced run: in `what a b a d w o r d`, the word `a` is joined too, giving `abadword`, so the spaced word is missed.
 

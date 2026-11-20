@@ -9,14 +9,19 @@
 // escape strings on purpose: literal zero-width/combining chars in a regex literal
 // are invisible in source and trivially corrupted by editors.
 
-// Zero-width + join + bidi controls (ZWSP U+200B, ZWNJ U+200C, ZWJ U+200D,
-// LRM U+200E, RLM U+200F — the 200B–200F run), the BOM/ZWNBSP (U+FEFF), and the
-// Arabic tatweel/kashida (U+0640) — all invisible, all pure evasion. Stripped for
-// BOTH scripts: obscenity does NOT strip these itself (verified — `f<ZWJ>uck` is
-// not matched until the ZWJ is removed), and a bidi mark (LRM/RLM) sprinkled into
-// an Arabic word would otherwise split the token and slip a blocked word past the
-// whole-word match.
-const INVISIBLE = new RegExp("[\\u200B-\\u200F\\uFEFF\\u0640]", "gu");
+// Every Unicode Default_Ignorable_Code_Point, plus the Arabic tatweel/kashida (U+0640).
+// Default-ignorables are the characters Unicode says renderers should not display: the
+// zero-width space/joiners, LRM/RLM and the Arabic Letter Mark (U+061C), the bidi
+// embedding, override and isolate controls (U+202A–202E, U+2066–2069), the word joiner
+// and invisible operators (U+2060–206F), the soft hyphen (U+00AD), the combining
+// grapheme joiner (U+034F), variation selectors, Hangul fillers, the BOM and tag
+// characters. All of them can sit inside a word without changing how it looks, which
+// makes them pure evasion: one of them inside an Arabic word would otherwise split the
+// token and slip a blocked word past the whole-word match. Using the Unicode property
+// rather than a hand-picked list means newly assigned ignorables are covered too.
+// Stripped for BOTH scripts: obscenity does not strip these itself (`f<ZWJ>uck` is not
+// matched until the ZWJ is removed).
+const INVISIBLE = new RegExp("[\\p{Default_Ignorable_Code_Point}\\u0640]", "gu");
 
 /** Shared pre-pass: NFKC fold → strip invisibles (incl. tatweel). No repeat-collapse
  *  anywhere — stretch handling lives in the matchers (see filter.ts): Latin/Arabizi

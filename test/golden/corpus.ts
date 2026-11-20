@@ -27,7 +27,7 @@ function rng(seed: number): { next(): number; int(lo: number, hi: number): numbe
   return { next, int: (lo, hi) => lo + Math.floor(next() * (hi - lo + 1)) };
 }
 
-const INVISIBLES = ["\u200B", "\u200C", "\u200D", "\u200E", "\u200F", "\uFEFF", "ـ", "؜"];
+const INVISIBLES = ["\u200B", "\u200C", "\u200D", "\u200E", "\u200F", "\uFEFF", "ـ", "\u061C"];
 const HARAKAT = ["َ", "ّ", "ْ", "ٰ"];
 
 function variants(e: string): string[] {
