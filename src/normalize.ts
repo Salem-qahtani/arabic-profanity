@@ -46,63 +46,98 @@ export function normalizeArabic(text: string): string {
     .replace(ALEF_MAQSURA, "ي");
 }
 
-// Non-(Latin letter/digit) run — the split delimiter for Latin/Arabizi tokens.
-const NON_LATIN = /[^a-z0-9]+/u;
-// Non-(Arabic base letter U+0621–U+064A) run — the split delimiter for Arabic
-// tokens. Splitting on non-letters IS the word boundary; matching is never substring.
-const NON_ARABIC = new RegExp("[^\\u0621-\\u064A]+", "u");
+
+/** A token or candidate with its [start, end) position in the string it was found in. */
+export interface Span {
+  text: string;
+  start: number;
+  end: number;
+}
+
+// Maximal Latin+digit runs, and maximal Arabic-base-letter (U+0621–U+064A) runs. A run
+// IS a token: everything else is a word boundary, and matching is never substring.
+const LATIN_RUN = /[a-z0-9]+/gu;
+const ARABIC_RUN = new RegExp("[\u0621-\u064A]+", "gu");
+
+function runsOf(text: string, re: RegExp): Span[] {
+  const out: Span[] = [];
+  for (const m of text.matchAll(re)) out.push({ text: m[0], start: m.index, end: m.index + m[0].length });
+  return out;
+}
+
+/** Latin+digit token spans in an ALREADY-lowercased string (positions are into that string). */
+export function latinTokenSpans(lowered: string): Span[] {
+  return runsOf(lowered, LATIN_RUN);
+}
+
+/** Arabic token spans in an ALREADY-folded string (positions are into that string). */
+export function arabicTokenSpans(folded: string): Span[] {
+  return runsOf(folded, ARABIC_RUN);
+}
 
 /** Latin+digit tokens (lowercased) — digits kept for Arabizi (`t7an`, `5ara`). */
 export function latinTokens(pre: string): string[] {
-  return pre.toLowerCase().split(NON_LATIN).filter(Boolean);
+  return latinTokenSpans(pre.toLowerCase()).map((s) => s.text);
 }
 
 /** Arabic-letter tokens after folding. Runs are NOT collapsed — the Arabic parity
  *  matcher (filter.ts) reads true run lengths to tell a genuine double (exactly 2)
  *  from a stretch (3+). */
 export function arabicTokens(pre: string): string[] {
-  return normalizeArabic(pre).split(NON_ARABIC).filter(Boolean);
+  return arabicTokenSpans(normalizeArabic(pre)).map((s) => s.text);
 }
 
-// A "unit" for the separator-join = a maximal run of same-script letters. Latin/digit
-// or Arabic-base-letter; the two never merge (a script change ends a unit).
-const LETTER_UNIT = new RegExp("[a-z0-9]+|[\\u0621-\\u064A]+", "gu");
-const isArabicUnit = (u: string) => u.charCodeAt(0) >= 0x0621 && u.charCodeAt(0) <= 0x064a;
+// A "letter run" for the separator-join = a maximal run of same-script letters. Latin/digit
+// or Arabic-base-letter; the two never merge (a script change ends a run).
+const LETTER_RUN = new RegExp("[a-z0-9]+|[\u0621-\u064A]+", "gu");
+const isArabicRun = (u: string) => u.charCodeAt(0) >= 0x0621 && u.charCodeAt(0) <= 0x064a;
 
 /**
- * Separator-join candidates: for each maximal run of ≥ `minRun` consecutive
- * SINGLE-character units of one script (separated only by non-letters), the joined
- * string. Defeats spaced-out evasion (`f u c k`, `ك س ي`) for the Tier-2 matchers.
+ * Separator-join candidate spans in an ALREADY-prepared string (`normalizeArabic(pre).toLowerCase()`).
+ * For each maximal sequence of ≥ `minRun` consecutive SINGLE-character letter runs of one
+ * script (separated only by non-letters), the joined letters, spanning from the first
+ * letter to the last INCLUDING the separators between them. Defeats spaced-out evasion
+ * (`f u c k`, `ك س ي`) for the Tier-2 matchers.
  *
- * A run breaks on any intervening unit — a multi-char word OR an other-script letter —
- * so `ك abc س` / `ك a س` / `a word b` never join (the middle unit isn't length-1
- * same-script). This is why we walk source units, not the per-script token arrays: those
+ * A sequence breaks on any intervening run — a multi-char word OR an other-script letter —
+ * so `ك abc س` / `ك a س` / `a word b` never join (the middle run isn't length-1
+ * same-script). This is why we walk the source, not the per-script token arrays: those
  * discard the other script as separators and would wrongly fuse `ك abc س` → `كس`.
- * Latin lowercased, Arabic folded (mirrors latinTokens/arabicTokens).
  */
-export function spacedCandidates(pre: string, minRun: number): { latin: string[]; arabic: string[] } {
-  const prepared = normalizeArabic(pre).toLowerCase();
-  const latin: string[] = [];
-  const arabic: string[] = [];
-  let run: string[] = [];
+export function spacedCandidateSpans(prepared: string, minRun: number): { latin: Span[]; arabic: Span[] } {
+  const latin: Span[] = [];
+  const arabic: Span[] = [];
+  let run: Span[] = [];
   let runArabic = false;
 
   const flush = () => {
-    if (run.length >= minRun) (runArabic ? arabic : latin).push(run.join(""));
+    if (run.length >= minRun) {
+      (runArabic ? arabic : latin).push({
+        text: run.map((r) => r.text).join(""),
+        start: run[0]!.start,
+        end: run[run.length - 1]!.end,
+      });
+    }
     run = [];
   };
 
-  for (const m of prepared.matchAll(LETTER_UNIT)) {
-    const unit = m[0];
-    if (unit.length !== 1) {
-      flush(); // a multi-char word ends the run
+  for (const m of prepared.matchAll(LETTER_RUN)) {
+    const letters = m[0];
+    if (letters.length !== 1) {
+      flush(); // a multi-char word ends the sequence
       continue;
     }
-    const ara = isArabicUnit(unit);
-    if (run.length > 0 && ara !== runArabic) flush(); // script change ends the run…
-    runArabic = ara; // …then this single letter starts a fresh run
-    run.push(unit);
+    const ara = isArabicRun(letters);
+    if (run.length > 0 && ara !== runArabic) flush(); // script change ends the sequence…
+    runArabic = ara; // …then this single letter starts a fresh one
+    run.push({ text: letters, start: m.index, end: m.index + 1 });
   }
   flush();
   return { latin, arabic };
+}
+
+/** Separator-join candidates as strings. Latin lowercased, Arabic folded (mirrors the tokenizers). */
+export function spacedCandidates(pre: string, minRun: number): { latin: string[]; arabic: string[] } {
+  const { latin, arabic } = spacedCandidateSpans(normalizeArabic(pre).toLowerCase(), minRun);
+  return { latin: latin.map((s) => s.text), arabic: arabic.map((s) => s.text) };
 }

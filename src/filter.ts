@@ -1,6 +1,7 @@
 import { RegExpMatcher, englishDataset, englishRecommendedTransformers } from "obscenity";
-import { preNormalize, normalizeArabic, latinTokens, arabicTokens, spacedCandidates } from "./normalize";
+import { preNormalize, normalizeArabic, latinTokenSpans, arabicTokenSpans, spacedCandidateSpans, type Span } from "./normalize";
 import { letterRunPattern, parityRunPattern } from "./patterns";
+import { buildProjections, type Projections } from "./units";
 
 /**
  * The classifier's verdict. One pass, three outcomes, by precedence:
@@ -21,7 +22,15 @@ export type FlagSource = "en" | "ar" | "arabizi";
 /** Anything that can say whether a string contains English profanity. */
 export interface EnglishMatcher {
   hasMatch(text: string): boolean;
+  /**
+   * Optional: the [start, end) UTF-16 ranges of every match in `text`. Without it, an
+   * English hit still decides the verdict but `moderate` cannot mask it.
+   */
+  spans?(text: string): Array<{ start: number; end: number }>;
 }
+
+/** Which tiers' matches `moderate` replaces with the mask. */
+export type MaskTiers = "block" | "flag" | "both";
 
 export interface FilterConfig {
   /** Latin Tier-1 (block). Whole-token, stretch-tolerant (`fuck` matches `fuuuck`). */
@@ -50,13 +59,36 @@ export interface FilterConfig {
    * measuring against your own lists and traffic.
    */
   spacedMinRun?: number;
+  /**
+   * Which matches `moderate` masks. Default "both". A masked region takes the HIGHEST
+   * tier of anything that matched inside it, so with "flag" a word that is on a block
+   * list is left visible even though a flag-tier pattern also matched it.
+   */
+  mask?: MaskTiers;
+}
+
+export interface ModerationResult {
+  verdict: ModerationVerdict;
+  /**
+   * The input with every matched region of the selected tiers replaced by exactly
+   * `MASK` ("****", fixed length, so the word's length is not revealed). Equal to the
+   * input when nothing in a selected tier matched.
+   */
+  masked: string;
 }
 
 export interface Filter {
+  /** Verdict only. Cheapest path: stops at the first hit and builds no index map. */
   classify(text: string): ModerationVerdict;
+  /** Verdict plus a masked copy of the input. The verdict is always identical to `classify`. */
+  moderate(text: string): ModerationResult;
 }
 
+/** The fixed replacement for every masked region. */
+export const MASK = "****";
+
 const DEFAULT_SPACED_MIN_RUN = 3;
+const DEFAULT_MASK: MaskTiers = "both";
 
 function checkList(name: string, list: unknown): readonly string[] {
   if (list === undefined) return [];
@@ -69,12 +101,32 @@ function checkList(name: string, list: unknown): readonly string[] {
 /** The default English Tier-2 matcher: obscenity's dataset + recommended transformers. */
 export function defaultEnglishMatcher(extraWhitelist: readonly string[] = []): EnglishMatcher {
   const base = englishDataset.build();
-  return new RegExpMatcher({
+  const matcher = new RegExpMatcher({
     blacklistedTerms: base.blacklistedTerms,
     whitelistedTerms: [...(base.whitelistedTerms ?? []), ...extraWhitelist],
     ...englishRecommendedTransformers,
   });
+  return {
+    hasMatch: (text) => matcher.hasMatch(text),
+    // obscenity reports UTF-16 indices into the string it was given, end INCLUSIVE.
+    spans: (text) => matcher.getAllMatches(text).map((m) => ({ start: m.startIndex, end: m.endIndex + 1 })),
+  };
 }
+
+type Tier = "block" | "flag";
+type ProjectionName = keyof Projections;
+
+/** One match found by the scan. `at` is absent when the matcher can't say where. */
+interface Hit {
+  verdict: Exclude<ModerationVerdict, { action: "allow" }>;
+  tier: Tier;
+  at?: { projection: ProjectionName; start: number; end: number };
+}
+
+const BLOCK = { action: "block" } as const;
+const FLAG_EN = { action: "flag", source: "en" } as const;
+const FLAG_AR = { action: "flag", source: "ar" } as const;
+const FLAG_ARABIZI = { action: "flag", source: "arabizi" } as const;
 
 /**
  * Build a classifier. All matchers are compiled here, once; the returned functions are
@@ -98,6 +150,11 @@ export function createFilter(config: FilterConfig = {}): Filter {
     throw new RangeError("createFilter: spacedMinRun must be an integer >= 2");
   }
 
+  const maskTiers = config.mask ?? DEFAULT_MASK;
+  if (maskTiers !== "block" && maskTiers !== "flag" && maskTiers !== "both") {
+    throw new RangeError('createFilter: mask must be "block", "flag" or "both"');
+  }
+
   let englishMatcher: EnglishMatcher | null;
   if (config.english === false) englishMatcher = null;
   else if (config.english === undefined) englishMatcher = defaultEnglishMatcher(enWhitelist);
@@ -114,39 +171,113 @@ export function createFilter(config: FilterConfig = {}): Filter {
   // Dedupe on the folded form so a word present in both lists doesn't compile twice.
   const arFlagPatterns = [...new Set([...arBlockList, ...arFlag].map(normalizeArabic))].map(parityRunPattern);
 
-  const englishHit = (s: string) => englishMatcher !== null && englishMatcher.hasMatch(s);
+  const anyMatch = (patterns: readonly RegExp[], s: string) => patterns.some((re) => re.test(s));
+  const notWhitelisted = (t: Span) => !tokenWhitelist.has(t.text);
 
-  function classify(text: string): ModerationVerdict {
-    const pre = preNormalize(text);
-    const latin = latinTokens(pre).filter((t) => !tokenWhitelist.has(t));
-    const arabic = arabicTokens(pre).filter((t) => !tokenWhitelist.has(t));
+  /**
+   * Every hit, in PRECEDENCE order: the first hit yielded is the verdict. `classify`
+   * stops there; `moderate` drains the generator to find every region to mask. Keeping
+   * a single scan means the verdict and the mask can never disagree about what matched.
+   */
+  function* scan(pre: string, wantSpans: boolean): Generator<Hit> {
+    const lowered = pre.toLowerCase();
+    const folded = normalizeArabic(pre);
+    const latin = latinTokenSpans(lowered).filter(notWhitelisted);
+    const arabic = arabicTokenSpans(folded).filter(notWhitelisted);
 
     // Tier 1 first — a text hitting both tiers is blocked.
-    if (latin.some((t) => enBlockPatterns.some((re) => re.test(t))) || arabic.some((t) => arBlock.has(t))) {
-      return { action: "block" };
-    }
+    for (const t of latin) if (anyMatch(enBlockPatterns, t.text)) yield { verdict: BLOCK, tier: "block", at: { projection: "latin", ...t } };
+    for (const t of arabic) if (arBlock.has(t.text)) yield { verdict: BLOCK, tier: "block", at: { projection: "arabic", ...t } };
 
     // Tier 2 — English (fuzzy), Arabic (parity), Arabizi (letter-run).
-    if (englishHit(pre)) return { action: "flag", source: "en" };
-    if (arabic.some((t) => arFlagPatterns.some((re) => re.test(t)))) return { action: "flag", source: "ar" };
-    if (latin.some((t) => arabiziPatterns.some((re) => re.test(t)))) return { action: "flag", source: "arabizi" };
+    if (englishMatcher !== null && englishMatcher.hasMatch(pre)) {
+      const spans = wantSpans && englishMatcher.spans ? englishMatcher.spans(pre) : [];
+      if (spans.length === 0) yield { verdict: FLAG_EN, tier: "flag" };
+      for (const s of spans) yield { verdict: FLAG_EN, tier: "flag", at: { projection: "pre", start: s.start, end: s.end } };
+    }
+    for (const t of arabic) if (anyMatch(arFlagPatterns, t.text)) yield { verdict: FLAG_AR, tier: "flag", at: { projection: "arabic", ...t } };
+    for (const t of latin) if (anyMatch(arabiziPatterns, t.text)) yield { verdict: FLAG_ARABIZI, tier: "flag", at: { projection: "latin", ...t } };
 
     // Separator-join: joined spaced-letter runs are re-tested against Tier-2 matchers
     // ONLY. It is a heuristic, so it must never reach the block branch; a joined Tier-1
-    // word still lands here as a flag.
-    const joined = spacedCandidates(pre, spacedMinRun);
+    // word still lands here as a flag. The span covers the letters AND the separators.
+    const joined = spacedCandidateSpans(folded.toLowerCase(), spacedMinRun);
     for (const c of joined.latin) {
-      if (tokenWhitelist.has(c)) continue;
-      if (enBlockPatterns.some((re) => re.test(c)) || englishHit(c)) return { action: "flag", source: "en" };
-      if (arabiziPatterns.some((re) => re.test(c))) return { action: "flag", source: "arabizi" };
+      if (tokenWhitelist.has(c.text)) continue;
+      const at = { projection: "spaced" as const, start: c.start, end: c.end };
+      if (anyMatch(enBlockPatterns, c.text) || (englishMatcher !== null && englishMatcher.hasMatch(c.text))) {
+        yield { verdict: FLAG_EN, tier: "flag", at };
+      } else if (anyMatch(arabiziPatterns, c.text)) {
+        yield { verdict: FLAG_ARABIZI, tier: "flag", at };
+      }
     }
     for (const c of joined.arabic) {
-      if (tokenWhitelist.has(c)) continue;
-      if (arFlagPatterns.some((re) => re.test(c))) return { action: "flag", source: "ar" };
+      if (tokenWhitelist.has(c.text)) continue;
+      if (anyMatch(arFlagPatterns, c.text)) yield { verdict: FLAG_AR, tier: "flag", at: { projection: "spaced", start: c.start, end: c.end } };
     }
+  }
 
+  function classify(text: string): ModerationVerdict {
+    for (const hit of scan(preNormalize(text), false)) return hit.verdict;
     return { action: "allow" };
   }
 
-  return { classify };
+  function moderate(text: string): ModerationResult {
+    const pre = preNormalize(text);
+    const hits = [...scan(pre, true)];
+    const verdict: ModerationVerdict = hits[0]?.verdict ?? { action: "allow" };
+
+    const located = hits.filter((h): h is Hit & { at: NonNullable<Hit["at"]> } => h.at !== undefined && h.at.end > h.at.start);
+    if (located.length === 0) return { verdict, masked: text };
+
+    const folded = normalizeArabic(pre);
+    const projections = buildProjections(text, {
+      pre,
+      latin: pre.toLowerCase(),
+      arabic: folded,
+      spaced: folded.toLowerCase(),
+    });
+    const regions = mergeRegions(
+      located.map((h) => {
+        const [start, end] = projections[h.at.projection].toOriginal(h.at.start, h.at.end);
+        return { start, end, tier: h.tier };
+      }),
+    );
+    const selected = regions.filter((r) => maskTiers === "both" || r.tier === maskTiers);
+    return { verdict, masked: applyMask(text, selected) };
+  }
+
+  return { classify, moderate };
+}
+
+interface Region {
+  start: number;
+  end: number;
+  tier: Tier;
+}
+
+/** Sort and merge overlapping or touching ranges; a merged region keeps the highest tier. */
+function mergeRegions(ranges: Region[]): Region[] {
+  const sorted = [...ranges].sort((a, b) => a.start - b.start || a.end - b.end);
+  const out: Region[] = [];
+  for (const r of sorted) {
+    const last = out[out.length - 1];
+    if (last && r.start <= last.end) {
+      last.end = Math.max(last.end, r.end);
+      if (r.tier === "block") last.tier = "block";
+    } else {
+      out.push({ ...r });
+    }
+  }
+  return out;
+}
+
+function applyMask(text: string, regions: readonly Region[]): string {
+  let out = "";
+  let cursor = 0;
+  for (const r of regions) {
+    out += text.slice(cursor, r.start) + MASK;
+    cursor = r.end;
+  }
+  return out + text.slice(cursor);
 }

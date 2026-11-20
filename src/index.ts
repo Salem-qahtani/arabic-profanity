@@ -1,3 +1,11 @@
-export { createFilter, defaultEnglishMatcher } from "./filter";
-export type { Filter, FilterConfig, ModerationVerdict, FlagSource, EnglishMatcher } from "./filter";
+export { createFilter, defaultEnglishMatcher, MASK } from "./filter";
+export type {
+  Filter,
+  FilterConfig,
+  ModerationVerdict,
+  ModerationResult,
+  FlagSource,
+  EnglishMatcher,
+  MaskTiers,
+} from "./filter";
 export { normalizeArabic } from "./normalize";
