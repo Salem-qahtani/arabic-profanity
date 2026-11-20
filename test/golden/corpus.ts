@@ -27,7 +27,7 @@ function rng(seed: number): { next(): number; int(lo: number, hi: number): numbe
   return { next, int: (lo, hi) => lo + Math.floor(next() * (hi - lo + 1)) };
 }
 
-const INVISIBLES = ["​", "‌", "‍", "‎", "‏", "﻿", "ـ", "؜"];
+const INVISIBLES = ["\u200B", "\u200C", "\u200D", "\u200E", "\u200F", "\uFEFF", "ـ", "؜"];
 const HARAKAT = ["َ", "ّ", "ْ", "ٰ"];
 
 function variants(e: string): string[] {
@@ -66,7 +66,7 @@ function fuzz(n: number, seed: number): string[] {
     ...new Set(words.join("")),
     " ", " ", " ", ".", "-", "_", "!", "5", "7", "3",
     ...INVISIBLES, ...HARAKAT,
-    "أ", "إ", "آ", "ة", "ى", "ک", "ی", "ü", "é", "İ", "ﬁ", "ﷺ", "Ａ", "😀", "👨‍👩‍👧", "🇸🇦",
+    "أ", "إ", "آ", "ة", "ى", "ک", "ی", "ü", "é", "İ", "ﬁ", "ﷺ", "Ａ", "😀", "👨\u200D👩\u200D👧", "🇸🇦",
   ];
   const out: string[] = [];
   for (let i = 0; i < n; i++) {

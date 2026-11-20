@@ -12,5 +12,10 @@
   region including their separators, and `mask: "block" | "flag" | "both"` picks the tiers.
   Positions are mapped back through every normalization step per grapheme cluster, so a
   mask never splits an emoji or leaves a lone surrogate. The verdict is never affected.
+- List entries are normalized exactly like input text, and an entry that could never match
+  (a phrase, a symbol, the wrong script) throws at construction instead of silently doing
+  nothing.
+- Masking fails safe: an English hit whose location is unknown or invalid masks the whole
+  input instead of leaving the match visible.
 - A golden-verdict test (30,600 seeded inputs) pins current behaviour so later changes to
   verdicts are always deliberate and counted.

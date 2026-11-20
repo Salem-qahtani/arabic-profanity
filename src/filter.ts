@@ -98,6 +98,30 @@ function checkList(name: string, list: unknown): readonly string[] {
   return list as readonly string[];
 }
 
+const LATIN_TOKEN = /^[a-z0-9]+$/u;
+const ARABIC_TOKEN = new RegExp("^[\\u0621-\\u064A]+$", "u");
+
+/**
+ * Normalize every list entry exactly as input text is normalized, then reject any entry
+ * that could never equal a token: a silent dead entry is a filter that quietly catches
+ * less. Errors name the list and index, never the entry, so a misconfigured list doesn't
+ * end up verbatim in logs.
+ */
+function prepareList(name: string, list: unknown, kind: "latin" | "arabic" | "token"): readonly string[] {
+  return checkList(name, list).map((raw, i) => {
+    const pre = preNormalize(raw);
+    const entry = kind === "latin" ? pre.toLowerCase() : kind === "arabic" ? normalizeArabic(pre) : normalizeArabic(pre.toLowerCase());
+    const ok =
+      kind === "latin" ? LATIN_TOKEN.test(entry) : kind === "arabic" ? ARABIC_TOKEN.test(entry) : LATIN_TOKEN.test(entry) || ARABIC_TOKEN.test(entry);
+    if (!ok) {
+      const allowed =
+        kind === "latin" ? "letters a-z and digits" : kind === "arabic" ? "Arabic letters (U+0621-U+064A)" : "only a-z/0-9 or only Arabic letters";
+      throw new RangeError(`createFilter: ${name}[${i}] can never match: after normalization a single word must contain ${allowed}`);
+    }
+    return entry;
+  });
+}
+
 /** The default English Tier-2 matcher: obscenity's dataset + recommended transformers. */
 export function defaultEnglishMatcher(extraWhitelist: readonly string[] = []): EnglishMatcher {
   const base = englishDataset.build();
@@ -138,11 +162,11 @@ const FLAG_ARABIZI = { action: "flag", source: "arabizi" } as const;
  * cap untrusted input to whatever your field allows before calling.
  */
 export function createFilter(config: FilterConfig = {}): Filter {
-  const enBlock = checkList("enBlock", config.enBlock);
-  const arBlockList = checkList("arBlock", config.arBlock);
-  const arFlag = checkList("arFlag", config.arFlag);
-  const arabiziFlag = checkList("arabiziFlag", config.arabiziFlag);
-  const tokenWhitelistList = checkList("tokenWhitelist", config.tokenWhitelist);
+  const enBlock = prepareList("enBlock", config.enBlock, "latin");
+  const arBlockList = prepareList("arBlock", config.arBlock, "arabic");
+  const arFlag = prepareList("arFlag", config.arFlag, "arabic");
+  const arabiziFlag = prepareList("arabiziFlag", config.arabiziFlag, "latin");
+  const tokenWhitelistList = prepareList("tokenWhitelist", config.tokenWhitelist, "token");
   const enWhitelist = checkList("enWhitelist", config.enWhitelist);
 
   const spacedMinRun = config.spacedMinRun ?? DEFAULT_SPACED_MIN_RUN;
@@ -191,9 +215,11 @@ export function createFilter(config: FilterConfig = {}): Filter {
 
     // Tier 2 — English (fuzzy), Arabic (parity), Arabizi (letter-run).
     if (englishMatcher !== null && englishMatcher.hasMatch(pre)) {
-      const spans = wantSpans ? englishSpans(englishMatcher, pre) : [];
-      if (spans.length === 0) yield { verdict: FLAG_EN, tier: "flag" };
-      for (const s of spans) yield { verdict: FLAG_EN, tier: "flag", at: { projection: "pre", start: s.start, end: s.end } };
+      // null = the matcher can't (or won't validly) say where: an unlocated hit, which
+      // moderate masks as the WHOLE input rather than leave the match visible.
+      const spans = wantSpans ? englishSpans(englishMatcher, pre) : null;
+      if (spans === null) yield { verdict: FLAG_EN, tier: "flag" };
+      else for (const s of spans) yield { verdict: FLAG_EN, tier: "flag", at: { projection: "pre", start: s.start, end: s.end } };
     }
     for (const t of arabic) if (anyMatch(arFlagPatterns, t.text)) yield { verdict: FLAG_AR, tier: "flag", at: { projection: "arabic", ...t } };
     for (const t of latin) if (anyMatch(arabiziPatterns, t.text)) yield { verdict: FLAG_ARABIZI, tier: "flag", at: { projection: "latin", ...t } };
@@ -227,55 +253,59 @@ export function createFilter(config: FilterConfig = {}): Filter {
     const hits = [...scan(pre, true)];
     const verdict: ModerationVerdict = hits[0]?.verdict ?? { action: "allow" };
 
-    const located = hits.filter((h): h is Hit & { at: NonNullable<Hit["at"]> } => h.at !== undefined && h.at.end > h.at.start);
-    if (located.length === 0) return { verdict, masked: text };
+    if (hits.length === 0) return { verdict, masked: text };
 
-    const folded = normalizeArabic(pre);
-    const projections = buildProjections(text, {
-      pre,
-      latin: pre.toLowerCase(),
-      arabic: folded,
-      spaced: folded.toLowerCase(),
+    // Projections are only built when some hit has a location to map.
+    let projections: Projections | null = null;
+    const ranges: Region[] = hits.map((h) => {
+      if (h.at === undefined) return { start: 0, end: text.length, tier: h.tier }; // fail safe: mask everything
+      if (projections === null) {
+        const folded = normalizeArabic(pre);
+        projections = buildProjections(text, { pre, latin: pre.toLowerCase(), arabic: folded, spaced: folded.toLowerCase() });
+      }
+      const [start, end] = projections[h.at.projection].toOriginal(h.at.start, h.at.end);
+      return { start, end, tier: h.tier };
     });
-    const regions = mergeRegions(
-      located.map((h) => {
-        const [start, end] = projections[h.at.projection].toOriginal(h.at.start, h.at.end);
-        return { start, end, tier: h.tier };
-      }),
-    );
-    const selected = regions.filter((r) => maskTiers === "both" || r.tier === maskTiers);
-    return { verdict, masked: applyMask(text, selected) };
+
+    // 1. Regions that OVERLAP are one match seen by two matchers: merge, highest tier wins.
+    // 2. Keep the selected tiers. 3. Merge what now TOUCHES, so adjacent matches show as one
+    //    mask. Selecting before step 3 keeps a block word from swallowing a flag word that
+    //    merely touches it (and vice versa).
+    const tiered = mergeRegions(ranges, false);
+    const selected = tiered.filter((r) => maskTiers === "both" || r.tier === maskTiers);
+    return { verdict, masked: applyMask(text, mergeRegions(selected, true)) };
   }
 
   return { classify, moderate };
 }
 
+const MAX_SPANS = 100_000;
+
 /**
- * Spans from a (possibly user-supplied) English matcher, made safe to index with. A
- * matcher that throws, or returns a range that is not integers within
- * 0 <= start < end <= text.length, must not be able to crash `moderate` (or make it
- * disagree with `classify`): such ranges are dropped, and with none left the hit is still
- * counted for the verdict, just not masked.
+ * Spans from a (possibly user-supplied) English matcher, reduced to plain validated
+ * numbers. Returns null — "location unknown", which moderate masks as the whole input —
+ * when the matcher has no spans(), throws, returns anything malformed (non-integer,
+ * out of range, empty), returns nothing at all, or returns an absurd number of items.
+ * Each value is read exactly once and copied, so getters, Proxies or a custom filter()
+ * method on the returned array cannot pass validation and then change.
  */
-function englishSpans(matcher: EnglishMatcher, text: string): Array<{ start: number; end: number }> {
-  if (!matcher.spans) return [];
-  let raw: unknown;
+function englishSpans(matcher: EnglishMatcher, text: string): Array<{ start: number; end: number }> | null {
+  if (typeof matcher.spans !== "function") return null;
   try {
-    raw = matcher.spans(text);
+    const raw: unknown = matcher.spans(text);
+    if (raw === null || typeof raw !== "object" || !(Symbol.iterator in raw)) return null;
+    const out: Array<{ start: number; end: number }> = [];
+    for (const item of raw as Iterable<unknown>) {
+      if (out.length >= MAX_SPANS || item === null || typeof item !== "object") return null;
+      const start = Number((item as { start?: unknown }).start);
+      const end = Number((item as { end?: unknown }).end);
+      if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= end || end > text.length) return null;
+      out.push({ start, end });
+    }
+    return out.length > 0 ? out : null;
   } catch {
-    return [];
+    return null;
   }
-  if (!Array.isArray(raw)) return [];
-  return raw.filter(
-    (s): s is { start: number; end: number } =>
-      typeof s === "object" &&
-      s !== null &&
-      Number.isInteger(s.start) &&
-      Number.isInteger(s.end) &&
-      s.start >= 0 &&
-      s.start < s.end &&
-      s.end <= text.length,
-  );
 }
 
 interface Region {
@@ -284,13 +314,16 @@ interface Region {
   tier: Tier;
 }
 
-/** Sort and merge overlapping or touching ranges; a merged region keeps the highest tier. */
-function mergeRegions(ranges: Region[]): Region[] {
+/**
+ * Sort and merge ranges that overlap (or, with `touching`, merely touch). A merged region
+ * keeps the highest tier among its parts.
+ */
+function mergeRegions(ranges: readonly Region[], touching: boolean): Region[] {
   const sorted = [...ranges].sort((a, b) => a.start - b.start || a.end - b.end);
   const out: Region[] = [];
   for (const r of sorted) {
     const last = out[out.length - 1];
-    if (last && r.start <= last.end) {
+    if (last && (touching ? r.start <= last.end : r.start < last.end)) {
       last.end = Math.max(last.end, r.end);
       if (r.tier === "block") last.tier = "block";
     } else {

@@ -71,11 +71,18 @@ export function segmentBounds(input: string): Array<[number, number]> {
   }
   let i = 0;
   for (const cp of input) {
-    out.push([i, i + cp.length]);
+    const last = out[out.length - 1];
+    // Approximate grapheme clusters: a combining mark, ZWJ, variation selector or emoji
+    // skin-tone modifier never starts a segment. Anything this misses (e.g. conjoining
+    // Hangul jamo) can only fail the per-segment check, i.e. mask coarsely.
+    if (last && ATTACHES.test(cp)) last[1] += cp.length;
+    else out.push([i, i + cp.length]);
     i += cp.length;
   }
   return out;
 }
+
+const ATTACHES = /^[\p{M}\u200D\u{1F3FB}-\u{1F3FF}]$/u;
 
 /**
  * Whether per-segment pieces can index `whole`. Exactly equal is the normal case. The one

@@ -58,7 +58,7 @@ describe("moderate — separator join masks the separators too", () => {
   });
 
   it("invisible characters used as separators are inside the masked region", () => {
-    expect(m("f​ u‏ c k day")).toBe("**** day");
+    expect(m("f\u200B u\u200F c k day")).toBe("**** day");
   });
 });
 
@@ -92,13 +92,13 @@ describe("moderate — index map through each transform (hand-checked ranges)", 
   });
 
   it("invisibles inside a word are inside the mask", () => {
-    expect(m("f‍uck")).toBe(MASK);
-    expect(m("ز‏فت")).toBe(MASK);
-    expect(m("fu﻿ck")).toBe(MASK);
+    expect(m("f\u200Duck")).toBe(MASK);
+    expect(m("ز\u200Fفت")).toBe(MASK);
+    expect(m("fu\uFEFFck")).toBe(MASK);
   });
 
   it("invisibles at the edges of a word stay outside the mask", () => {
-    expect(m("​fuck​")).toBe("​****​");
+    expect(m("\u200Bfuck\u200B")).toBe("\u200B****\u200B");
   });
 
   it("tatweel and harakat inside an Arabic word", () => {
@@ -142,13 +142,13 @@ describe("moderate — touching regions", () => {
   });
 
   it("a character between matches keeps them separate, and is preserved", () => {
-    expect(m("shit​shit")).toBe("****​****");
+    expect(m("shit\u200Bshit")).toBe("****\u200B****");
   });
 });
 
 describe("moderate — combinations", () => {
   it("harakat + tatweel + ZWJ in one Arabic word", () => {
-    expect(m("اليوم زَـ‍فت جدا")).toBe("اليوم **** جدا");
+    expect(m("اليوم زَـ\u200Dفت جدا")).toBe("اليوم **** جدا");
   });
 
   it("a fullwidth stretched word", () => {
@@ -170,7 +170,7 @@ describe("moderate — emoji and surrogate pairs", () => {
   it("emoji around a match are preserved", () => {
     expect(m("👍👍fuck👍👍")).toBe("👍👍****👍👍");
     expect(m("🇸🇦fuck🇸🇦")).toBe("🇸🇦****🇸🇦");
-    expect(m("👨‍👩‍👧 fuck")).toBe("👨‍👩‍👧 ****");
+    expect(m("👨\u200D👩\u200D👧 fuck")).toBe("👨\u200D👩\u200D👧 ****");
   });
 
   it("astral characters before a match do not shift it", () => {
@@ -221,18 +221,25 @@ describe("moderate — which tiers are masked", () => {
     for (const f of [both, blockOnly, flagOnly]) expect(f.moderate("fuck this shit").verdict).toEqual({ action: "block" });
   });
 
+  it("a flag word that only TOUCHES a block word is its own region", () => {
+    const opts = { enBlock: ["badword"], arFlag: ["تجربة"], english: false as const };
+    expect(createFilter({ ...opts, mask: "flag" }).moderate("badwordتجربة").masked).toBe("badword****");
+    expect(createFilter({ ...opts, mask: "block" }).moderate("badwordتجربة").masked).toBe("****تجربة");
+    expect(createFilter({ ...opts, mask: "both" }).moderate("badwordتجربة").masked).toBe(MASK);
+  });
+
   it("rejects an unknown mask setting", () => {
     expect(() => createFilter({ mask: "all" as never })).toThrow(RangeError);
   });
 });
 
 describe("moderate — English matchers", () => {
-  it("a custom matcher without spans still flags, but nothing is masked", () => {
+  it("a custom matcher without spans still flags, and fails safe by masking the whole input", () => {
     const f = createFilter({ english: { hasMatch: (t) => t.includes("zonk") } });
-    expect(f.moderate("a zonk here")).toEqual({ verdict: { action: "flag", source: "en" }, masked: "a zonk here" });
+    expect(f.moderate("a zonk here")).toEqual({ verdict: { action: "flag", source: "en" }, masked: MASK });
   });
 
-  it("bad spans from a custom matcher are dropped; moderate never crashes or disagrees with classify", () => {
+  it("bad spans from a custom matcher fail safe (whole input masked); moderate never crashes or disagrees", () => {
     const hasMatch = (t: string) => t.includes("zonk");
     const bad: Array<() => unknown> = [
       () => [{ start: -1, end: 2 }],
@@ -250,15 +257,36 @@ describe("moderate — English matchers", () => {
       const f = createFilter({ english: { hasMatch, spans: spans as never } });
       const r = f.moderate("a zonk here");
       expect(r.verdict).toEqual(f.classify("a zonk here"));
-      expect(r.masked).toBe("a zonk here");
+      expect(r.masked).toBe(MASK);
     }
   });
 
-  it("valid spans survive alongside invalid ones", () => {
+  it("one invalid span among valid ones still fails safe: the location can't be trusted", () => {
     const f = createFilter({
       english: { hasMatch: (t) => t.includes("zonk"), spans: () => [{ start: -5, end: 1 }, { start: 2, end: 6 }] },
     });
-    expect(f.moderate("a zonk here").masked).toBe("a **** here");
+    expect(f.moderate("a zonk here").masked).toBe(MASK);
+  });
+
+  it("hostile span objects cannot pass validation and then change", () => {
+    const hasMatch = (t: string) => t.includes("zonk");
+    const ownFilter = Object.assign([{ start: 0, end: 1e9 }], { filter: () => [{ start: 2, end: 6 }] });
+    let reads = 0;
+    const getterSpan = { start: 2, get end() { return ++reads > 1 ? 1e9 : 6; } };
+    const proxy = new Proxy([{ start: 2, end: 6 }], { get() { throw new Error("trap"); } });
+    const endless = { *[Symbol.iterator]() { for (;;) yield { start: 2, end: 6 }; } };
+    const cases: Array<[string, unknown, string]> = [
+      ["own filter() method", ownFilter, MASK],
+      ["getter that changes after the first read", [getterSpan], "a **** here"],
+      ["Proxy whose traps throw", proxy, MASK],
+      ["endless iterator", endless, MASK],
+    ];
+    for (const [label, value, expected] of cases) {
+      const f = createFilter({ english: { hasMatch, spans: (() => value) as never } });
+      const r = f.moderate("a zonk here");
+      expect(r.verdict, label).toEqual(f.classify("a zonk here"));
+      expect(r.masked, label).toBe(expected);
+    }
   });
 
   it("a custom matcher with spans is masked through the index map", () => {
@@ -268,17 +296,17 @@ describe("moderate — English matchers", () => {
         spans: (t) => [...t.matchAll(/zonk/g)].map((x) => ({ start: x.index, end: x.index + 4 })),
       },
     });
-    expect(f.moderate("ｚｏｎｋ​ zonk").masked).toBe("****​ ****");
+    expect(f.moderate("ｚｏｎｋ\u200B zonk").masked).toBe("****\u200B ****");
   });
 });
 
 describe("units — projections and the fallback", () => {
   it("segments are grapheme clusters, so emoji sequences are never split", () => {
-    expect(segmentBounds("a👨‍👩b")).toEqual([[0, 1], [1, 6], [6, 7]]);
+    expect(segmentBounds("a👨\u200D👩b")).toEqual([[0, 1], [1, 6], [6, 7]]);
   });
 
   it("each projection's text equals the whole-string transform", () => {
-    const input = "Ａ ﷺ ة İ‍ َ 😀";
+    const input = "Ａ ﷺ ة İ\u200D َ 😀";
     const pre = preNormalize(input);
     const whole = { pre, latin: pre.toLowerCase(), arabic: normalizeArabic(pre), spaced: normalizeArabic(pre).toLowerCase() };
     const p = buildProjections(input, whole);
@@ -308,10 +336,13 @@ describe("runtimes without Intl.Segmenter", () => {
       expect(f.moderate("زَفت!").masked).toBe("****!"); // harakat transform stays per code point
       // A combining hamza is stripped as harakat per code point, so this still aligns precisely.
       expect(f.moderate("x ألف").masked).toBe("x ****");
-      // e + U+0301 composes to é only across two code points: the English projection fails
-      // the per-segment check, so its hit masks coarsely (everything), never a wrong range.
-      expect(f.moderate("café shit").masked).toBe(MASK);
-      // With graphemes available the same input is precise (asserted outside this block too).
+      // Combining marks, ZWJ, variation selectors and skin tones stay with their base.
+      expect(f.moderate("café shit").masked).toBe("café ****");
+      expect(f.moderate("fuck̈ ok").masked).toBe("**** ok");
+      expect(f.moderate("👍🏽 fuck").masked).toBe("👍🏽 ****");
+      // Conjoining Hangul jamo compose across separate code points that the fallback does
+      // not group: the per-segment check fails, so the hit masks coarsely, never wrongly.
+      expect(f.moderate("하 shit").masked).toBe(MASK);
     } finally {
       vi.unstubAllGlobals();
       vi.resetModules();

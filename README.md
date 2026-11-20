@@ -62,17 +62,19 @@ filter.moderate("👍👍fuck👍👍");       // masked: "👍👍****👍👍"
 filter.moderate("a perfectly fine day");  // masked is the input, unchanged
 ```
 
-- **Choosing tiers.** `mask: "block" | "flag" | "both"` (default `"both"`) picks which tiers are masked. Overlapping or touching matches merge into one region, and that region takes the highest tier involved. So with `mask: "flag"`, a word on a block list stays visible even if a flag pattern also matched it.
-- **Positions are exact.** The matchers see normalized text, but masking maps every position back to your original input, through every normalization step. Masks never split a character, an emoji or a combining sequence. If a match covers only part of a character that normalization expanded (for example `ﷺ`, which expands to a whole phrase), the whole original character is masked.
+- **Choosing tiers.** `mask: "block" | "flag" | "both"` (default `"both"`) picks which tiers are masked. Matches that **overlap** are one match seen by two matchers, so they merge into one region that takes the highest tier involved. With `mask: "flag"`, a word on a block list therefore stays visible even if a flag pattern also matched it. Matches that only **touch** keep their own tiers, so a flag word written right up against a block word is still masked under `"flag"`. Masked regions that end up touching are shown as a single `****`.
+- **Positions are exact.** The matchers see normalized text, but masking maps every position back to your original input, through every normalization step. Masks never split a character, an emoji or a combining sequence (see the next section for the one runtime caveat). If a match covers only part of a character that normalization expanded (for example `ﷺ`, which expands to a whole phrase), the whole original character is masked.
 - **The verdict never changes.** `moderate(text).verdict` is always identical to `classify(text)`. `classify` is cheaper, so use it when you don't need the mask.
 
 ### When the whole input comes back as `****`
 
-Masking cuts the input into **grapheme clusters** using `Intl.Segmenter`, and checks on every call that this lines up with the normalized text. If it ever doesn't, the library **masks the entire input** rather than risk masking the wrong characters. Your verdict is unaffected, and nothing is ever left unmasked by mistake, but a user would see their whole comment replaced by `****`.
+The library **masks the entire input** whenever it cannot be sure where a match is, rather than risk masking the wrong characters or leaving the match visible. Your verdict is unaffected, but a user would see their whole comment replaced by `****`. There are two situations where this happens.
 
-With `Intl.Segmenter` available, this effectively never happens. It is available in Node.js 20+ (official builds include full ICU), Deno, Bun, Chrome and Edge 87+, Safari 14.1+ and Firefox 125+.
+**1. A custom English matcher that can't say where it matched.** If you supply your own `english` matcher without `spans`, or its `spans` returns anything invalid, every English hit masks the whole input. The default matcher always reports its spans, so this only applies to custom matchers.
 
-Without it, the library falls back to cutting by code point. That is still safe for emoji and surrogate pairs, but a **base letter followed by a separate combining accent** (for example `e` + `U+0301`, which together normalize to `é`) no longer lines up. If any match then lands in that text, the whole input is masked. Runtimes where this applies:
+**2. Segmentation that doesn't line up with normalization.** Masking cuts the input into **grapheme clusters** using `Intl.Segmenter`, and checks on every call that this lines up with the normalized text. With `Intl.Segmenter` available, a mismatch effectively never happens. It is available in Node.js 20+ (official builds include full ICU), Deno, Bun, Chrome and Edge 87+, Safari 14.1+ and Firefox 125+.
+
+Without `Intl.Segmenter`, the library approximates clusters itself: each code point, with any following combining marks, joiners, variation selectors and skin-tone modifiers attached. That handles accents (`e` + `U+0301`), Arabic diacritics and emoji. The approximation does **not** group characters that compose across separate code points, such as conjoining Hangul jamo. If a match lands in text like that, the whole input is masked. Some complex Indic and Southeast Asian clusters can also be split, which is cosmetic: a mark next to a `****` may end up on its own. Runtimes where this applies:
 
 - Firefox older than 125.
 - Node.js built without ICU (`--with-intl=none`).
@@ -89,7 +91,7 @@ Before matching, the text goes through these steps:
 3. **Arabic folding.** Diacritics (harakat) are removed. `أ إ آ ٱ` become `ا`, `ة` becomes `ه`, and `ى` becomes `ي`.
 4. **Latin lowercasing.** Digits are kept, because Arabizi uses them for letters: `7` for ح, `3` for ع, `5` for خ.
 
-List entries are normalized the same way when the filter is built, so you can write them in their natural spelling.
+List entries go through the same steps when the filter is built, so you can write them in their natural spelling, with diacritics, tatweel, `ة`, presentation forms or fullwidth letters. An entry that could **never** match throws a `RangeError` from `createFilter`, naming the list and index but not the entry. Examples: a phrase with a space (`moby dick`), a symbol (`f*ck`), an accented Latin letter (`fück`), or a script that doesn't belong in that list. Matching is by single word, and Latin tokens are `a-z` and `0-9` only, so such an entry would otherwise sit in your list doing nothing.
 
 ## Configuration
 
@@ -101,7 +103,7 @@ List entries are normalized the same way when the filter is built, so you can wr
 | `arabiziFlag` | `[]` | Arabizi spellings to flag. Whole token, tolerates stretching. |
 | `tokenWhitelist` | `[]` | Exact normalized words that no **word-list** check will match, in either tier. It does **not** reach the English matcher, which reads whole text rather than words; use `enWhitelist` for English false positives. |
 | `enWhitelist` | `[]` | Phrases added to the default English matcher's own whitelist (for example `"cockpit"`). Ignored if you supply `english`. |
-| `english` | obscenity | The English flag-tier matcher: `{ hasMatch(text), spans?(text) }`, or `false` to disable it. Without `spans`, English hits still count toward the verdict but are not masked. Invalid spans are ignored. |
+| `english` | obscenity | The English flag-tier matcher: `{ hasMatch(text), spans?(text) }`, or `false` to disable it. Without `spans`, or if `spans` returns anything invalid, an English hit still counts toward the verdict and `moderate` masks the **whole input** (it can't tell where the match is). |
 | `spacedMinRun` | `3` | Minimum number of spaced single letters that are joined and re-tested. At `2`, any pair of isolated letters becomes a candidate, so lower it only after measuring against your own lists. |
 | `mask` | `"both"` | Which tiers `moderate` masks: `"block"`, `"flag"` or `"both"`. |
 
@@ -110,8 +112,8 @@ List entries are normalized the same way when the filter is built, so you can wr
 ## Security notes
 
 - **Keep your lists on the server.** The engine itself is safe to run anywhere, but any list you bundle into client-side code is public to anyone who opens the developer tools.
-- **Cap input length yourself.** There is no built-in length limit. Every pattern is anchored and avoids ambiguous repetition, so matching time grows linearly with input length; the test suite runs 200,000-character inputs. Even so, limit untrusted input to what your field actually allows.
-- **What masking reveals.** `masked` shows *where* a match was, though not its length. That reveals no more than calling `classify` on each word separately would, but if you show masked text to the author, assume they can probe your list one word at a time. The same is true of any filter that rejects or masks.
+- **Cap input length yourself.** There is no built-in length limit. Every pattern is anchored and avoids ambiguous repetition, so there is no catastrophic backtracking. Cost grows linearly with input length times list size, because every word is tested against every pattern; the test suite runs 200,000-character inputs. NFKC can expand some characters (for example `ﷺ`) to many times their length. `moderate` also builds an index map over the input whenever something matches, so it costs several times more than `classify` in time and memory. Limit untrusted input to what your field actually allows.
+- **What masking reveals.** `masked` shows *where* every match is, though not its length. That makes one `moderate` call a list-membership test for **every word in the input at once**. Someone shown their own masked text can paste thousands of candidate words, including stretched spellings, and learn in a single request which are on your list. With `mask: "block"` or `"flag"`, they also learn which tier each word is on. Any per-request rate limit is therefore far weaker against masked output than against a plain accept or reject. If your lists are sensitive, show masked text to other readers but not back to its author, or limit by input size or by the number of masked regions.
 - **This is one layer.** Keyword matching can't understand context, sarcasm or images. Combine it with user reports and human review.
 
 ## Known limitations

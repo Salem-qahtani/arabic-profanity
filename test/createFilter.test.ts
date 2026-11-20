@@ -95,3 +95,52 @@ describe("createFilter — config validation", () => {
     expect(() => createFilter({ english: true as never })).toThrow(TypeError);
   });
 });
+
+describe("createFilter — list entries are normalized like input", () => {
+  it("tatweel, invisibles, diacritics, presentation forms and fullwidth letters in entries still match", () => {
+    const f = createFilter({
+      arBlock: ["زـفت", "ق\u200Cطة"], // tatweel; ZWNJ + taa marbuta
+      arFlag: ["ﻛﺳ"], // Arabic presentation forms of كس
+      enBlock: ["ＺＯＮＫ"], // fullwidth
+      english: false,
+    });
+    expect(f.classify("زفت").action).toBe("block");
+    expect(f.classify("قطه").action).toBe("block");
+    expect(f.classify("كس").action).toBe("flag");
+    expect(f.classify("zonk").action).toBe("block");
+  });
+
+  it("the token whitelist is normalized too", () => {
+    const f = createFilter({ enBlock: ["zonk"], tokenWhitelist: ["ＺＯＮＫ"], english: false });
+    expect(f.classify("zonk").action).toBe("allow");
+  });
+});
+
+describe("createFilter — entries that can never match are rejected", () => {
+  const cases: Array<[string, FilterConfigKey, string]> = [
+    ["a phrase (tokens never contain spaces)", "enBlock", "moby dick"],
+    ["a symbol substitution", "enBlock", "f*ck"],
+    ["a Latin letter with an accent", "enBlock", "fück"],
+    ["a non-Latin script in a Latin list", "arabiziFlag", "σας"],
+    ["Latin in an Arabic list", "arBlock", "abc"],
+    ["mixed scripts in an Arabic list", "arFlag", "كسabc"],
+    ["an empty entry", "arFlag", ""],
+    ["only invisible characters", "enBlock", "\u200B"],
+    ["mixed scripts in the token whitelist", "tokenWhitelist", "abcكس"],
+  ];
+  it.each(cases)("%s", (_label, list, entry) => {
+    expect(() => createFilter({ [list]: [entry] })).toThrow(RangeError);
+  });
+
+  it("the error names the list and index but never echoes the entry", () => {
+    try {
+      createFilter({ enBlock: ["zonk", "secret phrase"] });
+      expect.unreachable();
+    } catch (e) {
+      expect((e as Error).message).toContain("enBlock[1]");
+      expect((e as Error).message).not.toContain("secret");
+    }
+  });
+});
+
+type FilterConfigKey = "enBlock" | "arBlock" | "arFlag" | "arabiziFlag" | "tokenWhitelist";
