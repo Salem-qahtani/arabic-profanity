@@ -1,0 +1,3 @@
+# Normalize line endings so files (notably test/golden/verdicts.txt) are byte-identical on
+# every machine, whatever core.autocrlf is set to.
+* text=auto eol=lf
