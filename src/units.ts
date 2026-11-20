@@ -44,13 +44,55 @@ export interface Projections {
   spaced: Projection;
 }
 
-const SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+// Built on first use, never at import: `classify` needs no segmentation, so a runtime
+// without Intl.Segmenter must still be able to load the package and classify. Grapheme
+// rules do not depend on locale; "en" is pinned only so the result can't vary with the
+// host's default locale.
+let segmenter: Intl.Segmenter | null | undefined;
+function getSegmenter(): Intl.Segmenter | null {
+  if (segmenter === undefined) {
+    segmenter = typeof Intl !== "undefined" && typeof Intl.Segmenter === "function" ? new Intl.Segmenter("en", { granularity: "grapheme" }) : null;
+  }
+  return segmenter;
+}
 
-/** Original [start, end) bounds of each grapheme cluster, in input order. */
+/**
+ * Original [start, end) bounds of each grapheme cluster, in input order. Without
+ * Intl.Segmenter it falls back to code points: still never splits a surrogate pair, and
+ * any transform that then fails the per-segment check (a composition across a combining
+ * mark) is caught by `project` and mapped coarsely rather than wrongly.
+ */
 export function segmentBounds(input: string): Array<[number, number]> {
   const out: Array<[number, number]> = [];
-  for (const { index, segment } of SEGMENTER.segment(input)) out.push([index, index + segment.length]);
+  const seg = getSegmenter();
+  if (seg) {
+    for (const { index, segment } of seg.segment(input)) out.push([index, index + segment.length]);
+    return out;
+  }
+  let i = 0;
+  for (const cp of input) {
+    out.push([i, i + cp.length]);
+    i += cp.length;
+  }
   return out;
+}
+
+/**
+ * Whether per-segment pieces can index `whole`. Exactly equal is the normal case. The one
+ * tolerated difference is Greek capital sigma: toLowerCase maps Σ to final ς or medial σ
+ * depending on the NEXT letter, which a single segment cannot see. That swap is one code
+ * unit for one code unit, so the positions still line up; without this, any capital Σ at
+ * a word end would force coarse masking of the whole input.
+ */
+function alignable(joined: string, whole: string): boolean {
+  if (joined === whole) return true;
+  if (joined.length !== whole.length) return false;
+  for (let i = 0; i < whole.length; i++) {
+    const a = joined.charCodeAt(i);
+    const b = whole.charCodeAt(i);
+    if (a !== b && !((a === 0x3c3 || a === 0x3c2) && (b === 0x3c3 || b === 0x3c2))) return false;
+  }
+  return true;
 }
 
 function project(
@@ -59,7 +101,7 @@ function project(
   pieces: readonly string[],
   whole: string,
 ): Projection {
-  if (pieces.join("") !== whole) {
+  if (!alignable(pieces.join(""), whole)) {
     return { text: whole, coarse: true, toOriginal: () => [0, inputLength] };
   }
   const owner = new Int32Array(whole.length);

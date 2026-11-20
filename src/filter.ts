@@ -191,7 +191,7 @@ export function createFilter(config: FilterConfig = {}): Filter {
 
     // Tier 2 — English (fuzzy), Arabic (parity), Arabizi (letter-run).
     if (englishMatcher !== null && englishMatcher.hasMatch(pre)) {
-      const spans = wantSpans && englishMatcher.spans ? englishMatcher.spans(pre) : [];
+      const spans = wantSpans ? englishSpans(englishMatcher, pre) : [];
       if (spans.length === 0) yield { verdict: FLAG_EN, tier: "flag" };
       for (const s of spans) yield { verdict: FLAG_EN, tier: "flag", at: { projection: "pre", start: s.start, end: s.end } };
     }
@@ -248,6 +248,34 @@ export function createFilter(config: FilterConfig = {}): Filter {
   }
 
   return { classify, moderate };
+}
+
+/**
+ * Spans from a (possibly user-supplied) English matcher, made safe to index with. A
+ * matcher that throws, or returns a range that is not integers within
+ * 0 <= start < end <= text.length, must not be able to crash `moderate` (or make it
+ * disagree with `classify`): such ranges are dropped, and with none left the hit is still
+ * counted for the verdict, just not masked.
+ */
+function englishSpans(matcher: EnglishMatcher, text: string): Array<{ start: number; end: number }> {
+  if (!matcher.spans) return [];
+  let raw: unknown;
+  try {
+    raw = matcher.spans(text);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (s): s is { start: number; end: number } =>
+      typeof s === "object" &&
+      s !== null &&
+      Number.isInteger(s.start) &&
+      Number.isInteger(s.end) &&
+      s.start >= 0 &&
+      s.start < s.end &&
+      s.end <= text.length,
+  );
 }
 
 interface Region {

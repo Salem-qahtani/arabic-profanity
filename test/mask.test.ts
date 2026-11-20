@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createFilter, MASK, type FilterConfig } from "../src";
 import { buildProjections, segmentBounds } from "../src/units";
 import { preNormalize, normalizeArabic } from "../src/normalize";
@@ -88,6 +88,7 @@ describe("moderate — index map through each transform (hand-checked ranges)", 
 
   it("a composed character next to a match is not swallowed", () => {
     expect(m("café fuck")).toBe("café ****");
+    expect(m("café shit")).toBe("café ****"); // English projection, precise with graphemes
   });
 
   it("invisibles inside a word are inside the mask", () => {
@@ -113,6 +114,35 @@ describe("moderate — index map through each transform (hand-checked ranges)", 
   it("lowercasing that changes length (İ → i + U+0307) does not shift later positions", () => {
     expect(m("İ fuck")).toBe("İ ****");
     expect(m("İİİ ok fuck ok")).toBe("İİİ ok **** ok");
+  });
+});
+
+describe("moderate — Greek capital sigma (context-dependent lowercasing)", () => {
+  it("a word-final Σ does not force the whole input to be masked", () => {
+    // "ΟΔΥΣΣΕΥΣ".toLowerCase() ends in final ς, but one segment alone lowercases Σ to σ.
+    expect(m("ΟΔΥΣΣΕΥΣ fuck")).toBe("ΟΔΥΣΣΕΥΣ ****");
+    expect(m("ΣΑΣ fuck ΑΣ")).toBe("ΣΑΣ **** ΑΣ");
+    expect(m("f u c k ΑΣ")).toBe("**** ΑΣ"); // the spaced projection lowercases too
+  });
+
+  it("the σ/ς tolerance keeps the projection precise, not coarse", () => {
+    const input = "ΟΔΥΣΣΕΥΣ fuck";
+    const pre = preNormalize(input);
+    const p = buildProjections(input, { pre, latin: pre.toLowerCase(), arabic: normalizeArabic(pre), spaced: normalizeArabic(pre).toLowerCase() });
+    expect(p.latin.coarse).toBe(false);
+    expect(p.spaced.coarse).toBe(false);
+  });
+});
+
+describe("moderate — touching regions", () => {
+  it("matches that touch with nothing between them merge into one mask", () => {
+    // obscenity finds two adjacent spans here; one mask hides how many words there were.
+    expect(m("shitshit")).toBe(MASK);
+    expect(m("x shitshit y")).toBe("x **** y");
+  });
+
+  it("a character between matches keeps them separate, and is preserved", () => {
+    expect(m("shit​shit")).toBe("****​****");
   });
 });
 
@@ -202,6 +232,35 @@ describe("moderate — English matchers", () => {
     expect(f.moderate("a zonk here")).toEqual({ verdict: { action: "flag", source: "en" }, masked: "a zonk here" });
   });
 
+  it("bad spans from a custom matcher are dropped; moderate never crashes or disagrees with classify", () => {
+    const hasMatch = (t: string) => t.includes("zonk");
+    const bad: Array<() => unknown> = [
+      () => [{ start: -1, end: 2 }],
+      () => [{ start: 0, end: 999 }],
+      () => [{ start: Number.NaN, end: 3 }],
+      () => [{ start: 3, end: 3 }],
+      () => [{ start: 1.5, end: 3 }],
+      () => [null, "x", { start: "0", end: "4" }],
+      () => "not an array",
+      () => {
+        throw new Error("matcher bug");
+      },
+    ];
+    for (const spans of bad) {
+      const f = createFilter({ english: { hasMatch, spans: spans as never } });
+      const r = f.moderate("a zonk here");
+      expect(r.verdict).toEqual(f.classify("a zonk here"));
+      expect(r.masked).toBe("a zonk here");
+    }
+  });
+
+  it("valid spans survive alongside invalid ones", () => {
+    const f = createFilter({
+      english: { hasMatch: (t) => t.includes("zonk"), spans: () => [{ start: -5, end: 1 }, { start: 2, end: 6 }] },
+    });
+    expect(f.moderate("a zonk here").masked).toBe("a **** here");
+  });
+
   it("a custom matcher with spans is masked through the index map", () => {
     const f = createFilter({
       english: {
@@ -234,6 +293,29 @@ describe("units — projections and the fallback", () => {
     const p = buildProjections(input, { pre: "DIFFERENT", latin: "x", arabic: "y", spaced: "z" });
     expect(p.pre.coarse).toBe(true);
     expect(p.pre.toOriginal(2, 4)).toEqual([0, input.length]);
+  });
+});
+
+describe("runtimes without Intl.Segmenter", () => {
+  it("the package still loads and classifies; moderate falls back to code points", async () => {
+    vi.resetModules();
+    vi.stubGlobal("Intl", { ...Intl, Segmenter: undefined });
+    try {
+      const fresh = await import("../src");
+      const f = fresh.createFilter(LISTS);
+      expect(f.classify("what a fuck day")).toEqual({ action: "block" });
+      expect(f.moderate("what a fuck day 😀").masked).toBe("what a **** day 😀"); // no split surrogate
+      expect(f.moderate("زَفت!").masked).toBe("****!"); // harakat transform stays per code point
+      // A combining hamza is stripped as harakat per code point, so this still aligns precisely.
+      expect(f.moderate("x ألف").masked).toBe("x ****");
+      // e + U+0301 composes to é only across two code points: the English projection fails
+      // the per-segment check, so its hit masks coarsely (everything), never a wrong range.
+      expect(f.moderate("café shit").masked).toBe(MASK);
+      // With graphemes available the same input is precise (asserted outside this block too).
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
   });
 });
 
