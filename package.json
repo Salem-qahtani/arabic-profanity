@@ -1,0 +1,57 @@
+{
+  "name": "@salem-qahtani/arabic-profanity",
+  "version": "0.1.0",
+  "description": "Arabic + English (incl. Arabizi) profanity classifier with injectable word lists.",
+  "license": "MIT",
+  "author": "Salem Al-Qahtani",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "profanity",
+    "arabic",
+    "arabizi",
+    "moderation",
+    "content-filter"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check:imports": "node scripts/check-imports.mjs",
+    "lint:pkg": "publint && attw --pack . --profile node16",
+    "prepublishOnly": "npm run typecheck && npm test && npm run build && npm run lint:pkg"
+  },
+  "dependencies": {
+    "obscenity": "0.4.6"
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
+    "@types/node": "^26.6.6",
+    "publint": "^0.3.25",
+    "tsup": "^9.0.0",
+    "typescript": "^5.9.3",
+    "vitest": "4.1.10"
+  }
+}
