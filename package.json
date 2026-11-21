@@ -4,6 +4,14 @@
   "description": "Arabic + English (incl. Arabizi) profanity classifier with injectable word lists.",
   "license": "MIT",
   "author": "Salem Al-Qahtani",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Salem-qahtani/arabic-profanity.git"
+  },
+  "homepage": "https://github.com/Salem-qahtani/arabic-profanity#readme",
+  "bugs": {
+    "url": "https://github.com/Salem-qahtani/arabic-profanity/issues"
+  },
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
