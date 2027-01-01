@@ -1,6 +1,6 @@
 # @salem-qahtani/arabic-profanity
 
-A profanity classifier for **Arabic, English and Arabizi** (Arabic written in Latin letters and digits). It returns a verdict (`allow`, `flag` or `block`) and can mask what it matched. It handles the evasions that defeat naive word lists: stretched letters (`fuuuck`, `كسسس`), invisible characters inside words, Arabic diacritics and tatweel, interchangeable Arabic letter forms, fullwidth and compatibility characters, and words spelled out with spaces (`f u c k`, `ك س ي`).
+A profanity classifier for **Arabic, English and Arabizi** (Arabic written in Latin letters and digits). It returns a verdict (`allow`, `flag` or `block`) and can mask what it matched. It handles the evasions that defeat naive word lists: stretched letters (`exaaample`, `مثااال`), invisible characters inside words, Arabic diacritics and tatweel, interchangeable Arabic letter forms, fullwidth and compatibility characters, and words spelled out with spaces (`e x a m p l e`, `م ث ا ل`).
 
 **You bring the word lists.** The package ships the engine and no word lists. For English, it uses [obscenity](https://github.com/jo3-l/obscenity)'s English dataset as a default flag tier, so English works out of the box; the default can be replaced or turned off. For Arabic, the [word lists](#word-lists) section documents a contributed starting point.
 
@@ -45,9 +45,9 @@ When several things match, the highest tier wins. A flag verdict says which matc
 
 How each list matches:
 
-- **`enBlock` and `arabiziFlag`** match whole Latin tokens and tolerate stretching. `fuck` also matches `fuuuck` and `fuckkk`, and `koss` matches `kossss`. Every run of identical letters must keep at least its listed length, so an entry with a genuine double letter (`nigger`) does **not** match the one-letter `niger`.
-- **`arBlock`** matches whole Arabic words **exactly**, after folding (see [Normalization](#normalization)). That is what lets it block without review. Because the match is exact, a stretched form of a block word (`زفتتت`) misses the block tier. It is caught by the flag tier instead, and never silently blocked.
-- **`arFlag`** (and every `arBlock` entry) also match Arabic words under a **parity rule**: each run of a letter must have exactly its listed length, or be stretched to at least two more. A genuine doubled letter is exactly two, while a stretch is usually three or more. So a single-letter entry such as `مل` never matches the innocent doubled `ممل`, but `كسسس` does match `كس`. The cost is that a stretch of exactly two (`كسس`) is not caught.
+- **`enBlock` and `arabiziFlag`** match whole Latin tokens and tolerate stretching. `example` also matches `exaaample` and `exampleee`, and `mithal` matches `mithaaal`. Every run of identical letters must keep at least its listed length, so an entry with a genuine double letter (`exammple`) does **not** match the one-letter `example`.
+- **`arBlock`** matches whole Arabic words **exactly**, after folding (see [Normalization](#normalization)). That is what lets it block without review. Because the match is exact, a stretched form of a block word (`مثااال`) misses the block tier. It is caught by the flag tier instead, and never silently blocked.
+- **`arFlag`** (and every `arBlock` entry) also match Arabic words under a **parity rule**: each run of a letter must have exactly its listed length, or be stretched to at least two more. A genuine doubled letter is exactly two, while a stretch is usually three or more. So a single-letter entry such as `مل` never matches the innocent doubled `ممل`, but `مثااال` does match `مثال`. The cost is that a stretch of exactly two (`مثاال`) is not caught.
 - **Spaced-out words.** A run of at least `spacedMinRun` (default 3) single letters separated only by spaces or punctuation is joined and re-tested at the **flag** tier only. A heuristic never blocks.
 - **Matching is always by whole word, never by substring.** Inflected or compound forms need their own entries. The English default (obscenity) is the exception: it does its own fuzzy matching.
 
@@ -56,9 +56,10 @@ How each list matches:
 `moderate(text)` returns `{ verdict, masked }`. In `masked`, every matched region is replaced by exactly `****`, whatever the length of the word, so the length isn't revealed either.
 
 ```ts
-filter.moderate("fuck this shit");    // masked: "**** this ****"
-filter.moderate("f.u.c.k");           // masked: "****"     (separators are part of the region)
-filter.moderate("👍👍fuck👍👍");       // masked: "👍👍****👍👍"
+// with "example" on a list, e.g. createFilter({ enBlock: ["example"] })
+filter.moderate("example this example");  // masked: "**** this ****"
+filter.moderate("e.x.a.m.p.l.e");         // masked: "****"     (separators are part of the region)
+filter.moderate("👍👍example👍👍");        // masked: "👍👍****👍👍"
 filter.moderate("a perfectly fine day");  // masked is the input, unchanged
 ```
 
@@ -86,12 +87,12 @@ If you target one of these, load an `Intl.Segmenter` polyfill such as [`@formatj
 
 Before matching, the text goes through these steps:
 
-1. **NFKC.** Folds compatibility characters: fullwidth `ｆｕｃｋ` becomes `fuck`, the ligature `ﬁ` becomes `fi`, and Arabic presentation forms become ordinary letters.
+1. **NFKC.** Folds compatibility characters: fullwidth `ｅｘａｍｐｌｅ` becomes `example`, the ligature `ﬁ` becomes `fi`, and Arabic presentation forms become ordinary letters.
 2. **Invisible characters are removed** wherever they appear. That means every Unicode *default-ignorable* code point: zero-width spaces and joiners, directional marks and controls (including the Arabic Letter Mark), the soft hyphen, the word joiner, variation selectors and tag characters. The Arabic tatweel (`ـ`) is removed too. None of these change how a word looks, so a word is matched as the reader sees it. The flip side: an invisible character placed *between* two words no longer separates them.
 3. **Arabic folding.** Diacritics (harakat) are removed. `أ إ آ ٱ` become `ا`, `ة` becomes `ه`, and `ى` becomes `ي`.
 4. **Latin lowercasing.** Digits are kept, because Arabizi uses them for letters: `7` for ح, `3` for ع, `5` for خ.
 
-List entries go through the same steps when the filter is built, so you can write them in their natural spelling, with diacritics, tatweel, `ة`, presentation forms or fullwidth letters. An entry that could **never** match throws a `RangeError` from `createFilter`, naming the list and index but not the entry. Examples: a phrase with a space (`moby dick`), a symbol (`f*ck`), an accented Latin letter (`fück`), or a script that doesn't belong in that list. Matching is by single word, and Latin tokens are `a-z` and `0-9` only, so such an entry would otherwise sit in your list doing nothing.
+List entries go through the same steps when the filter is built, so you can write them in their natural spelling, with diacritics, tatweel, `ة`, presentation forms or fullwidth letters. An entry that could **never** match throws a `RangeError` from `createFilter`, naming the list and index but not the entry. Examples: a phrase with a space (`moby dick`), a symbol (`ex*mple`), an accented Latin letter (`exämple`), or a script that doesn't belong in that list. Matching is by single word, and Latin tokens are `a-z` and `0-9` only, so such an entry would otherwise sit in your list doing nothing.
 
 ## Configuration
 
@@ -120,10 +121,10 @@ List entries go through the same steps when the filter is built, so you can writ
 
 These are planned for later releases:
 
-- Latin letters with accents split a word into separate tokens: `fück` is seen as `f` + `ck`. English hits may still be caught by the obscenity tier.
+- Latin letters with accents split a word into separate tokens: `exämple` is seen as `ex` + `mple`. English hits may still be caught by the obscenity tier.
 - Persian and Urdu letter variants that look like Arabic letters (`ک` for `ك`, `ی` for `ي`) are not yet folded. The same goes for Arabic-Indic digits in Arabizi.
 - Text is matched in the order it is stored, not the order it is displayed. Bidirectional override controls are stripped, but a word written backwards and displayed forwards by such a control is still seen backwards.
-- Partially spaced words (`fu ck`), and spaced runs shorter than `spacedMinRun`, are not joined.
+- Partially spaced words (`exa mple`), and spaced runs shorter than `spacedMinRun`, are not joined.
 - A neighbouring one-letter word joins a spaced run: in `what a b a d w o r d`, the word `a` is joined too, giving `abadword`, so the spaced word is missed.
 
 ## Word lists
