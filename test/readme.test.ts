@@ -41,7 +41,7 @@ describe("README examples", () => {
   });
 
   it("masking section", () => {
-    const masker = createFilter({ enBlock: ["example"] }); // same filter as the README masking block
+    const masker = createFilter({ enBlock: ["example"] }); // the README's masking block assumes "example" is on a list
     expect(masker.moderate("example this example").masked).toBe("**** this ****");
     expect(masker.moderate("e.x.a.m.p.l.e").masked).toBe("****");
     expect(masker.moderate("👍👍example👍👍").masked).toBe("👍👍****👍👍");

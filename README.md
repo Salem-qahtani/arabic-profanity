@@ -56,12 +56,11 @@ How each list matches:
 `moderate(text)` returns `{ verdict, masked }`. In `masked`, every matched region is replaced by exactly `****`, whatever the length of the word, so the length isn't revealed either.
 
 ```ts
-const masker = createFilter({ enBlock: ["example"] });
-
-masker.moderate("example this example");  // masked: "**** this ****"
-masker.moderate("e.x.a.m.p.l.e");         // masked: "****"     (separators are part of the region)
-masker.moderate("👍👍example👍👍");        // masked: "👍👍****👍👍"
-masker.moderate("a perfectly fine day");  // masked is the input, unchanged
+// with "example" on a list, e.g. createFilter({ enBlock: ["example"] })
+filter.moderate("example this example");  // masked: "**** this ****"
+filter.moderate("e.x.a.m.p.l.e");         // masked: "****"     (separators are part of the region)
+filter.moderate("👍👍example👍👍");        // masked: "👍👍****👍👍"
+filter.moderate("a perfectly fine day");  // masked is the input, unchanged
 ```
 
 - **Choosing tiers.** `mask: "block" | "flag" | "both"` (default `"both"`) picks which tiers are masked. Matches that **overlap** are one match seen by two matchers, so they merge into one region that takes the highest tier involved. With `mask: "flag"`, a word on a block list therefore stays visible even if a flag pattern also matched it. Matches that only **touch** keep their own tiers, so a flag word written right up against a block word is still masked under `"flag"`. Masked regions that end up touching are shown as a single `****`.
