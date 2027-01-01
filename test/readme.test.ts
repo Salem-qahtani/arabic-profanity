@@ -41,10 +41,11 @@ describe("README examples", () => {
   });
 
   it("masking section", () => {
-    expect(filter.moderate("fuck this shit").masked).toBe("**** this ****");
-    expect(filter.moderate("f.u.c.k").masked).toBe("****");
-    expect(filter.moderate("👍👍fuck👍👍").masked).toBe("👍👍****👍👍");
-    expect(filter.moderate("a perfectly fine day").masked).toBe("a perfectly fine day");
+    const masker = createFilter({ enBlock: ["example"] }); // the README's masking block assumes "example" is on a list
+    expect(masker.moderate("example this example").masked).toBe("**** this ****");
+    expect(masker.moderate("e.x.a.m.p.l.e").masked).toBe("****");
+    expect(masker.moderate("👍👍example👍👍").masked).toBe("👍👍****👍👍");
+    expect(masker.moderate("a perfectly fine day").masked).toBe("a perfectly fine day");
   });
 });
 
